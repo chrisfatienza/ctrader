@@ -155,6 +155,7 @@ el('master-form').addEventListener('submit', action('master-submit', async () =>
   try {
     if (!vault.configured && password !== el('master-confirm').value) throw new Error('The master passwords do not match.');
     if (vault.configured) await client.vaultUnlock(password); else await client.vaultSetup(password);
+    el('master-form').reset();
     await updateStatus();
     clearCredentials();
     await refreshAccounts();
@@ -168,6 +169,7 @@ el('password-change-form').addEventListener('submit', action('change-password', 
   try {
     if (el('new-master').value !== el('confirm-new-master').value) throw new Error('The new master passwords do not match.');
     await client.vaultChangePassword(el('current-master').value, el('new-master').value);
+    el('password-change-form').reset();
     clearCredentials();
     await updateStatus();
     await refreshAccounts();

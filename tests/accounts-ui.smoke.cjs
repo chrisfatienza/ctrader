@@ -74,7 +74,9 @@ async function main() {
         }
         return route.fulfill({ contentType: 'application/json', body: JSON.stringify(result) });
       }
-      if (url.pathname.endsWith('/accounts-vault.php')) return route.fulfill({ contentType: 'text/html', body: html });
+      if (url.pathname.endsWith('/accounts-vault.php')) return route.fulfill({ contentType: 'text/html', body: html,
+        headers: { 'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" } });
+      if (url.pathname.endsWith('/favicon.ico')) return route.fulfill({ status: 204 });
       const file = path.basename(url.pathname);
       const location = file === 'web-client.js' ? path.join(root, 'examples', file) : path.join(root, 'examples/php', file);
       return route.fulfill({ contentType: file.endsWith('.css') ? 'text/css' : 'text/javascript', body: await fs.readFile(location, 'utf8') });
