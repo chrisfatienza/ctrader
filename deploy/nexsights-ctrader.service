@@ -1,0 +1,26 @@
+[Unit]
+Description=NexSightS IC Markets cTrader API connector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nexctrader
+Group=nexctrader
+WorkingDirectory=/opt/nexsights/ctrader
+EnvironmentFile=/etc/nexsights-ctrader.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/nexsights/ctrader/.venv/bin/uvicorn app.main:create_app --factory --host 127.0.0.1 --port 18090 --workers 1 --no-access-log --proxy-headers --forwarded-allow-ips 127.0.0.1
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/nexsights-ctrader
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

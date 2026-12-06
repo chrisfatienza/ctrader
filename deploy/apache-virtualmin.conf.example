@@ -1,0 +1,19 @@
+# Add these directives INSIDE this site's existing HTTPS VirtualHost in Virtualmin.
+# Hostname: www.ctrader.nexsights.co
+# Keep the existing DocumentRoot, PHP-FPM, TLS certificate, and application routes.
+# mod_proxy and mod_proxy_http must be enabled.
+
+ProxyPreserveHost On
+ProxyPass        /oauth/ http://127.0.0.1:18090/oauth/ connectiontimeout=5 timeout=45
+ProxyPassReverse /oauth/ http://127.0.0.1:18090/oauth/
+
+# Log OAuth callbacks without their query strings or one-time tickets.
+SetEnvIf Request_URI "^/oauth/" ctrader_oauth
+LogFormat "%h %l %u %t \"%m %U %H\" %>s %b" ctrader_safe
+# Add env=!ctrader_oauth to this vhost's EXISTING access-log CustomLog directive.
+# Then enable a separate sanitized log, adapting the path to this virtual server:
+# CustomLog /home/YOUR_VIRTUALMIN_USER/logs/ctrader_oauth_log ctrader_safe env=ctrader_oauth
+# Do not leave an additional unfiltered access log recording the OAuth requests.
+
+# Only /oauth/ is public. The REST API remains on loopback and is called by PHP.
+# Do not proxy the whole site to Uvicorn or expose port 18090 through firewalld.

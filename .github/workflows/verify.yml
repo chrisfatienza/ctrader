@@ -1,0 +1,43 @@
+name: Verify connector
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run offline protocol and API tests
+        run: python -m unittest discover -v
+      - name: Validate shell and browser example
+        run: |
+          bash -n deploy/install-almalinux10.sh
+          node --input-type=module --check < examples/web-client.js
+      - name: Lint PHP integration example
+        run: |
+          if ! command -v php >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y php-cli
+          fi
+          php -l examples/php/NexCTrader.php
+          php -l examples/php/config.example.php
+          php -l examples/php/ctrader-api.php
+      - name: Verify exported API schema
+        run: |
+          python scripts/export_openapi.py
+          git diff --exit-code -- openapi.json
