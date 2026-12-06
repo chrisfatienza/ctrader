@@ -115,6 +115,8 @@ Adapt the adapter's session field checks to the existing app: owner `user_id`, b
 
 Use `examples/web-client.js` from your authenticated frontend, supplying the existing app's CSRF token. Read account, position, and symbol information first. Quotes are available as snapshots through the sample adapter; the private SSE endpoint is available for a backend streaming proxy if the existing app needs streaming. The included PHP adapter does not proxy SSE or history yet.
 
+The optional **Accounts & secret vault** page adds the full granted-account selector, encrypted credential mapping, master-password controls, and recent vault activity. Copy its PHP/JS/CSS files alongside the adapter following [the account-vault guide](../docs/account-vault.md). Update the private PHP helper at the same time. Its master password is created in the authenticated web page; it is not added to the service environment or GitHub. Stored account passwords are reference secrets and are not used to replace cTrader OAuth.
+
 ## 8. Validate optional trading in demo
 
 Change the scope to `trading`, set the explicit internal account allowlist, and enable trading in the service configuration. Restart, then start a new consent session. Use a broker-valid demo symbol and quantity; verify a single confirmed intent creates only one instruction when the same idempotency key is sent again. Confirm actual fills and closes in cTrader, including commissions, money scaling, and position state. Try a rejected order and a disconnected client before authorizing real funds.

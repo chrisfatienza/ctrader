@@ -28,6 +28,9 @@ jobs:
         run: |
           bash -n deploy/install-almalinux10.sh
           node --input-type=module --check < examples/web-client.js
+          node --input-type=module --check < examples/php/accounts-vault.js
+      - name: Test browser API client
+        run: node --test tests/web-client.test.mjs
       - name: Lint PHP integration example
         run: |
           if ! command -v php >/dev/null; then
@@ -37,7 +40,13 @@ jobs:
           php -l examples/php/NexCTrader.php
           php -l examples/php/config.example.php
           php -l examples/php/ctrader-api.php
+          php -l examples/php/accounts-vault.php
       - name: Verify exported API schema
         run: |
           python scripts/export_openapi.py
           git diff --exit-code -- openapi.json
+      - name: Verify account and vault browser workflow
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+          npx playwright install --with-deps chromium
+          node tests/accounts-ui.smoke.cjs

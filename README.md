@@ -6,6 +6,8 @@ This implementation serves **one account owner / one cTrader ID** per deployment
 
 The repository contains the API and an adapter for an existing PHP application. It does not include a new website, a replacement login system, or a trading strategy. Default configuration is **demo, view only, trading disabled**.
 
+Version 1.1 adds an **Accounts & secret vault** page for that existing application. It lists all accounts included in the current cTrader OAuth grant, including demo/live accounts outside the active connector environment or allowlist. Each account can have a saved credential protected by a separate vault master password. See [docs/account-vault.md](docs/account-vault.md) for setup, API routes, and encryption behavior.
+
 ## Connection model
 
 1. Your existing application authenticates its owner and applies its own authorization and CSRF checks.
@@ -56,6 +58,7 @@ All `/api/v1` endpoints require `Authorization: Bearer <CONNECTOR_API_KEY>`.
 | POST | `/api/v1/auth/start` | Create a one-use browser connection link |
 | DELETE | `/api/v1/auth` | Close connection and delete local tokens |
 | GET | `/api/v1/accounts` | List granted accounts in the configured environment and allowlist |
+| GET | `/api/v1/accounts/catalog` | List all OAuth-granted demo/live accounts, eligibility, and secret-mapping status |
 | GET | `/api/v1/accounts/{account_id}` | Broker identity, deposit currency, balance, raw trader metadata |
 | GET | `/api/v1/accounts/{account_id}/state` | Open positions and pending orders |
 | GET | `/api/v1/accounts/{account_id}/pnl` | Broker-calculated gross/net unrealized P&L per position |
@@ -68,6 +71,8 @@ All `/api/v1` endpoints require `Authorization: Bearer <CONNECTOR_API_KEY>`.
 | POST | `/api/v1/accounts/{account_id}/orders/market` | Optional market BUY/SELL |
 | POST | `/api/v1/accounts/{account_id}/positions/{position_id}/close` | Optional full or partial close by units |
 | GET | `/api/v1/operations/{operation_id}` | Persistent submission status and latest correlated broker event |
+
+Vault endpoints under `/api/v1/vault` support setup, unlock, lock, password rotation, masked mapping lists, audit history, and account-specific save/reveal/delete. Secret access additionally requires a short-lived `X-Vault-Session`; the main connector bearer key alone cannot unlock stored secrets.
 
 The account ID is **`ctidTraderAccountId`**, obtained from `GET /api/v1/accounts`. It is not `traderLogin`. Symbol IDs must also come from this account's symbol list; they are not universally portable across brokers or environments. IDs are strings in normalized responses to avoid JavaScript integer rounding.
 
@@ -129,13 +134,18 @@ Use [examples/php/NexCTrader.php](examples/php/NexCTrader.php) in the website's 
 
 [examples/web-client.js](examples/web-client.js) supplies browser-side calls to that PHP adapter. The connector key and OAuth tokens never go in that JavaScript. For non-PHP backends, call the same private REST API and enforce equivalent user ownership and authorization.
 
+The account selector and vault UI is [examples/php/accounts-vault.php](examples/php/accounts-vault.php), with its accompanying JS/CSS. Deploy it alongside the PHP adapter and web client, behind the existing owner login. It intentionally returns 403 before the owner session mapping is configured. This page does not provide a separate login or expose the internal API key.
+
 ## Verification
 
 ```bash
 .venv/bin/python -m unittest discover -v
+node --test tests/web-client.test.mjs
 ```
 
 Tests exercise authorization and callback replay, encrypted storage and wrong-key recovery, deployment separation, volume and money scaling, durable duplicate suppression, concurrent duplicate requests, broker errors, partial prices, reconnects, candle decoding, trading guards, position checks, late fills, and uncertain trade responses. Protocol tests exchange real local WebSocket frames with a deterministic broker simulator. They do not call IC Markets or place real trades. The installer, actual Virtualmin/SELinux behavior, existing app sessions, and real broker approval must be verified on the target host.
+
+Additional vault tests cover encrypted credentials, account/environment binding, idle and absolute expiry, failed-password throttling, master-password/key rotation, atomic failure recovery, stale edits, grant checks, and locks during in-progress unlocks. Browser-client tests verify CSRF headers, in-memory session handling, and explicit reveal requests. The workflow also runs a Chromium interaction test with a mocked PHP API; this does not validate the existing application's login integration or target host.
 
 ## Official references
 

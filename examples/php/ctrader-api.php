@@ -32,10 +32,10 @@ if (empty($config['owner_user_id']) || empty($_SESSION['user_id']) ||
 }
 
 $method = $_SERVER['REQUEST_METHOD'];
-if (!in_array($method, ['GET', 'POST'], true)) {
+if (!in_array($method, ['GET', 'POST', 'PUT', 'DELETE'], true)) {
     fail(405, 'Unsupported method.');
 }
-if ($method === 'POST') {
+if ($method !== 'GET') {
     $csrf = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '';
     if (empty($_SESSION['csrf_token']) || !hash_equals((string) $_SESSION['csrf_token'], $csrf)) {
         fail(403, 'Invalid CSRF token.');
@@ -53,15 +53,60 @@ function numericId(string $key): string
     return $value;
 }
 
+function requestBody(): array
+{
+    if ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 32768) {
+        fail(413, 'Request body too large.');
+    }
+    $raw = file_get_contents('php://input', false, null, 0, 32769);
+    if ($raw === false || strlen($raw) > 32768) {
+        fail(413, 'Request body too large.');
+    }
+    $body = json_decode($raw, true, 32, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
+    if (!is_array($body) || array_is_list($body)) {
+        fail(400, 'Expected a JSON object.');
+    }
+    return $body;
+}
+
+function accountEnvironment(): string
+{
+    $value = $_GET['environment'] ?? '';
+    if (!in_array($value, ['demo', 'live'], true)) {
+        fail(400, 'Expected demo or live environment.');
+    }
+    return $value;
+}
+
 try {
     $resource = $_GET['resource'] ?? 'accounts';
     $client = new NexCTrader((string) ($config['api_key'] ?? ''));
+    $vaultSession = $_SERVER['HTTP_X_VAULT_SESSION'] ?? null;
     if ($resource === 'connect' && $method === 'POST') {
         $result = $client->request('POST', '/api/v1/auth/start');
     } elseif ($resource === 'status' && $method === 'GET') {
         $result = $client->request('GET', '/api/v1/status');
     } elseif ($resource === 'accounts' && $method === 'GET') {
         $result = $client->request('GET', '/api/v1/accounts');
+    } elseif ($resource === 'account_catalog' && $method === 'GET') {
+        $result = $client->request('GET', '/api/v1/accounts/catalog?refresh=true');
+    } elseif (in_array($resource, ['vault_status', 'vault_entries', 'vault_audit'], true) && $method === 'GET') {
+        $result = $client->request('GET', '/api/v1/vault/' . substr($resource, 6), null, null, $vaultSession);
+    } elseif (in_array($resource, ['vault_setup', 'vault_unlock', 'vault_password'], true) && $method === 'POST') {
+        $result = $client->request('POST', '/api/v1/vault/' . substr($resource, 6), requestBody(), null, $vaultSession);
+    } elseif ($resource === 'vault_lock' && $method === 'POST') {
+        $result = $client->request('POST', '/api/v1/vault/lock');
+    } elseif ($resource === 'vault_secret' && in_array($method, ['PUT', 'DELETE'], true)) {
+        $path = '/api/v1/vault/accounts/' . accountEnvironment() . '/' . numericId('account_id');
+        if ($method === 'DELETE') {
+            $version = numericId('expected_version');
+            $result = $client->request('DELETE', $path . '?expected_version=' . $version, null, null, $vaultSession);
+        } else {
+            $result = $client->request('PUT', $path, requestBody(), null, $vaultSession);
+        }
+    } elseif ($resource === 'vault_reveal' && $method === 'POST') {
+        $path = '/api/v1/vault/accounts/' . accountEnvironment() . '/' . numericId('account_id') . '/reveal';
+        $result = $client->request('POST', $path, null, null, $vaultSession);
     } elseif ($resource === 'operation' && $method === 'GET') {
         $operation = $_GET['operation_id'] ?? '';
         if (!is_string($operation) || !preg_match('/^[a-f0-9-]{36}$/D', $operation)) {
@@ -77,17 +122,7 @@ try {
         } elseif ($method === 'GET' && $resource === 'quote') {
             $result = $client->request('GET', $base . '/quotes/' . numericId('symbol_id'));
         } elseif ($method === 'POST' && in_array($resource, ['market_order', 'close_position'], true)) {
-            if ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 8192) {
-                fail(413, 'Request body too large.');
-            }
-            $raw = file_get_contents('php://input', false, null, 0, 8193);
-            if ($raw === false || strlen($raw) > 8192) {
-                fail(413, 'Request body too large.');
-            }
-            $body = json_decode($raw, true, 32, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
-            if (!is_array($body) || array_is_list($body)) {
-                fail(400, 'Expected a JSON object.');
-            }
+            $body = requestBody();
             $key = $_SERVER['HTTP_IDEMPOTENCY_KEY'] ?? '';
             $path = $resource === 'market_order' ? $base . '/orders/market'
                 : $base . '/positions/' . numericId('position_id') . '/close';
@@ -102,5 +137,5 @@ try {
     fail(400, 'Invalid request.');
 } catch (Throwable $e) {
     // Do not expose PHP paths, connector credentials, or broker response bodies on failure.
-    fail(502, 'cTrader response unavailable. Retain the same request key for any trade retry.');
+    fail(502, 'Connector response unavailable. Check operation status before retrying a trade or vault change.');
 }

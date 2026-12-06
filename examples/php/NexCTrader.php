@@ -11,7 +11,7 @@ final class NexCTrader
         }
     }
 
-    public function request(string $method, string $path, ?array $body = null, ?string $idempotencyKey = null): array
+    public function request(string $method, string $path, ?array $body = null, ?string $idempotencyKey = null, ?string $vaultSession = null): array
     {
         if (!preg_match('#^/api/v1/[A-Za-z0-9_/?=&.-]+$#D', $path)) {
             throw new InvalidArgumentException('Invalid connector path.');
@@ -25,6 +25,12 @@ final class NexCTrader
                 throw new InvalidArgumentException('Invalid idempotency key.');
             }
             $headers[] = 'Idempotency-Key: ' . $idempotencyKey;
+        }
+        if ($vaultSession !== null && $vaultSession !== '') {
+            if (!preg_match('/^[A-Za-z0-9_-]{40,128}$/D', $vaultSession)) {
+                throw new InvalidArgumentException('Invalid vault session.');
+            }
+            $headers[] = 'X-Vault-Session: ' . $vaultSession;
         }
         $curl = curl_init('http://127.0.0.1:18090' . $path);
         curl_setopt_array($curl, [

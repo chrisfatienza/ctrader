@@ -82,6 +82,53 @@ class APITests(unittest.TestCase):
         self.assertTrue(route["security"])
         self.assertTrue(any(x["name"] == "Idempotency-Key" and x["required"] for x in route["parameters"]))
 
+    def test_vault_requires_connector_auth_and_separate_unlock(self):
+        path = "/api/v1/vault/accounts/demo/7/reveal"
+        self.assertEqual(self.client.post(path).status_code, 401)
+        locked = self.client.post(path, headers=self.headers)
+        self.assertEqual(locked.status_code, 423)
+        self.assertEqual(locked.json()["error"]["code"], "VAULT_LOCKED")
+
+    def test_vault_setup_validation_does_not_echo_password(self):
+        response = self.client.post("/api/v1/vault/setup", headers=self.headers, json={"master_password": "private-short"})
+        self.assertEqual(response.status_code, 422)
+        self.assertNotIn("private-short", response.text)
+
+    def test_vault_api_mapping_requires_grant_and_returns_no_saved_secret(self):
+        password = "test-only vault master password"
+        response = self.client.post("/api/v1/vault/setup", headers=self.headers, json={"master_password": password})
+        self.assertEqual(response.status_code, 201)
+        headers = {**self.headers, "X-Vault-Session": response.json()["vault_session"]}
+        self.app.state.service.require_granted_mapping = AsyncMock(return_value=None)
+        path = "/api/v1/vault/accounts/live/7"
+        secret = {"expected_version": 0, "password": "private-account-secret", "username": "private-login"}
+        saved = self.client.put(path, headers=headers, json=secret)
+        self.assertEqual(saved.status_code, 200)
+        self.assertNotIn("private-account-secret", saved.text)
+        self.assertNotIn("private-login", self.client.get("/api/v1/vault/entries", headers=headers).text)
+        revealed = self.client.post(path + "/reveal", headers=headers)
+        self.assertEqual(revealed.json()["secret"]["password"], "private-account-secret")
+        self.assertEqual(revealed.headers["cache-control"], "no-store")
+        self.client.post("/api/v1/vault/lock", headers=self.headers)
+        self.assertEqual(self.client.post(path + "/reveal", headers=headers).status_code, 423)
+
+    def test_vault_write_refuses_ungranted_account(self):
+        setup = self.client.post("/api/v1/vault/setup", headers=self.headers,
+                                 json={"master_password": "test-only vault master password"})
+        headers = {**self.headers, "X-Vault-Session": setup.json()["vault_session"]}
+        from app.errors import APIError
+        self.app.state.service.require_granted_mapping = AsyncMock(side_effect=APIError(403, "ACCOUNT_NOT_GRANTED", "Not granted"))
+        result = self.client.put("/api/v1/vault/accounts/demo/999", headers=headers,
+                                 json={"expected_version": 0, "password": "private-secret"})
+        self.assertEqual(result.status_code, 403)
+        self.assertEqual(self.client.get("/api/v1/vault/entries", headers=headers).json(), {"entries": []})
+
+    def test_vault_master_password_marked_write_only_in_schema(self):
+        schema = self.app.openapi()
+        field = schema["components"]["schemas"]["VaultPassword"]["properties"]["master_password"]
+        self.assertTrue(field["writeOnly"])
+        self.assertEqual(field["format"], "password")
+
 
 class RefreshTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

@@ -292,3 +292,30 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 await anyio.sleep(0)
         self.assertFalse(self.svc.quotes.watchers)
         self.assertEqual(len(self.sent(2129)), 1)
+
+    async def test_full_catalog_lists_all_grants_without_bypassing_trading_allowlist(self):
+        catalog = await self.svc.accounts_catalog()
+        indexed = {x["account_id"]: x for x in catalog["accounts"]}
+        self.assertEqual(set(indexed), {"7", "8", "9"})
+        self.assertTrue(indexed["7"]["available_for_operations"])
+        self.assertFalse(indexed["8"]["matches_connector_environment"])
+        self.assertFalse(indexed["9"]["allowed_by_configuration"])
+        self.assertEqual(indexed["7"]["trader_login"], "9007199254740993")
+        self.assertNotIn("must-not-leak", json.dumps(catalog))
+        # Mapping a secret is permitted for another granted environment; trading remains blocked.
+        await self.svc.require_granted_mapping("live", 8)
+        with self.assertRaises(APIError):
+            await self.svc.state(8)
+        with self.assertRaises(APIError):
+            await self.svc.require_granted_mapping("demo", 8)
+        with self.assertRaises(APIError):
+            await self.svc.require_granted_mapping("demo", 999)
+
+    async def test_catalog_only_displays_secret_presence_and_version(self):
+        token = (await self.svc.vault.setup("test-only master passphrase"))["vault_session"]
+        self.svc.vault.write(token, "live", 8, {"password": "private-account-password"}, 0)
+        catalog = await self.svc.accounts_catalog()
+        mapped = next(a for a in catalog["accounts"] if a["account_id"] == "8")
+        self.assertTrue(mapped["secret_mapped"])
+        self.assertEqual(mapped["secret_version"], 1)
+        self.assertNotIn("private-account-password", json.dumps(catalog))

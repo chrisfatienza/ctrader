@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, Header, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from .config import Settings
 from .errors import APIError
@@ -25,6 +25,30 @@ Key = Annotated[str, Header(alias="Idempotency-Key", min_length=16, max_length=6
 Units = Annotated[Decimal, Field(gt=0, le=Decimal("1000000000000"), max_digits=15, decimal_places=2, allow_inf_nan=False)]
 Distance = Annotated[Decimal, Field(gt=0, le=Decimal("1000000000"), max_digits=15, decimal_places=5, allow_inf_nan=False)]
 Period = Literal["M1", "M2", "M3", "M4", "M5", "M10", "M15", "M30", "H1", "H4", "H12", "D1", "W1", "MN1"]
+Environment = Literal["demo", "live"]
+VaultSessionHeader = Annotated[str | None, Header(alias="X-Vault-Session", min_length=40, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
+MasterPassword = Annotated[SecretStr, Field(min_length=14, max_length=256)]
+
+
+class VaultPassword(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    master_password: MasterPassword
+
+
+class VaultPasswordChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    current_password: MasterPassword
+    new_password: MasterPassword
+
+
+class VaultSecret(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=0, le=2**63 - 1)
+    label: str = Field(default="Account credential", max_length=100)
+    username: str = Field(default="", max_length=254)
+    password: SecretStr = Field(min_length=1, max_length=4096)
+    server: str = Field(default="", max_length=200)
+    notes: str = Field(default="", max_length=1000)
 
 
 class MarketOrder(BaseModel):
@@ -59,7 +83,7 @@ def create_app(settings: Settings | None = None, *, service_factory=None):
             await app.state.service.close()
             store.close()
 
-    app = FastAPI(title="NexSightS IC Markets cTrader Connector", version="1.0.0", lifespan=lifespan,
+    app = FastAPI(title="NexSightS IC Markets cTrader Connector", version="1.1.0", lifespan=lifespan,
                   description="Private single-owner backend. Keep its bearer key out of browser JavaScript. Defaults: demo, read only.")
     bearer = HTTPBearer(auto_error=False)
 
@@ -130,18 +154,71 @@ def create_app(settings: Settings | None = None, *, service_factory=None):
         if error or not code:
             raise APIError(400, "AUTHORIZATION_DENIED", "cTrader authorization was declined or returned no code.")
         await svc.oauth.accept_code(code)
+        svc.vault.lock()
         response = PlainTextResponse("cTrader authorization completed. Return to your web application.")
         response.delete_cookie("ctrader_oauth_state", path="/oauth", secure=cfg.secure_cookie, httponly=True, samesite="lax")
         return response
 
     @app.delete("/api/v1/auth", dependencies=secure, tags=["authorization"])
     async def disconnect(svc: Svc):
+        svc.vault.lock()
         await svc.oauth.disconnect()
         return {"disconnected": True, "note": "Local tokens deleted. To revoke the grant, remove the app in cTrader ID."}
 
     @app.get("/api/v1/accounts", dependencies=secure, tags=["accounts"])
     async def accounts(svc: Svc):
         return await svc.accounts()
+
+    @app.get("/api/v1/accounts/catalog", dependencies=secure, tags=["accounts"])
+    async def account_catalog(svc: Svc, refresh: bool = False):
+        return await svc.accounts_catalog(refresh=refresh)
+
+    @app.get("/api/v1/vault/status", dependencies=secure, tags=["vault"])
+    async def vault_status(svc: Svc, vault_session: VaultSessionHeader = None):
+        return svc.vault.status(vault_session)
+
+    @app.post("/api/v1/vault/setup", status_code=201, dependencies=secure, tags=["vault"])
+    async def vault_setup(body: VaultPassword, svc: Svc):
+        return await svc.vault.setup(body.master_password.get_secret_value())
+
+    @app.post("/api/v1/vault/unlock", dependencies=secure, tags=["vault"])
+    async def vault_unlock(body: VaultPassword, svc: Svc):
+        return await svc.vault.unlock(body.master_password.get_secret_value())
+
+    @app.post("/api/v1/vault/lock", dependencies=secure, tags=["vault"])
+    async def vault_lock(svc: Svc):
+        return svc.vault.lock()
+
+    @app.post("/api/v1/vault/password", dependencies=secure, tags=["vault"])
+    async def vault_change_password(body: VaultPasswordChange, svc: Svc, vault_session: VaultSessionHeader = None):
+        return await svc.vault.change_password(vault_session, body.current_password.get_secret_value(), body.new_password.get_secret_value())
+
+    @app.get("/api/v1/vault/entries", dependencies=secure, tags=["vault"])
+    async def vault_entries(svc: Svc):
+        return {"entries": svc.vault.entries()}
+
+    @app.get("/api/v1/vault/audit", dependencies=secure, tags=["vault"])
+    async def vault_audit(svc: Svc, limit: int = Query(default=50, ge=1, le=200)):
+        return {"events": svc.vault.audit(limit)}
+
+    @app.put("/api/v1/vault/accounts/{environment}/{account_id}", dependencies=secure, tags=["vault"])
+    async def vault_save_secret(environment: Environment, account_id: ID, body: VaultSecret, svc: Svc,
+                                vault_session: VaultSessionHeader = None):
+        svc.vault._session(vault_session, touch=False)  # Reject a locked vault before attempting broker access.
+        await svc.require_granted_mapping(environment, account_id)
+        value = body.model_dump(exclude={"expected_version", "password"})
+        value["password"] = body.password.get_secret_value()
+        return svc.vault.write(vault_session, environment, account_id, value, body.expected_version)
+
+    @app.post("/api/v1/vault/accounts/{environment}/{account_id}/reveal", dependencies=secure, tags=["vault"])
+    async def vault_reveal_secret(environment: Environment, account_id: ID, svc: Svc,
+                                  vault_session: VaultSessionHeader = None):
+        return svc.vault.reveal(vault_session, environment, account_id)
+
+    @app.delete("/api/v1/vault/accounts/{environment}/{account_id}", dependencies=secure, tags=["vault"])
+    async def vault_delete_secret(environment: Environment, account_id: ID, svc: Svc,
+                                  expected_version: int = Query(ge=1, le=2**63 - 1), vault_session: VaultSessionHeader = None):
+        return svc.vault.delete(vault_session, environment, account_id, expected_version)
 
     @app.get("/api/v1/accounts/{account_id}", dependencies=secure, tags=["accounts"])
     async def account(account_id: ID, svc: Svc):

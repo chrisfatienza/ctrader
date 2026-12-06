@@ -5,6 +5,7 @@ from decimal import Decimal
 from .errors import APIError, BrokerError
 from .quotes import Quotes
 from .values import public_payload, scaled, volume_in_cents
+from .vault import Vault
 
 PERIODS = {"M1": 1, "M2": 2, "M3": 3, "M4": 4, "M5": 5, "M10": 6, "M15": 7,
            "M30": 8, "H1": 9, "H4": 10, "H12": 11, "D1": 12, "W1": 13, "MN1": 14}
@@ -14,9 +15,11 @@ class Service:
     def __init__(self, settings, store, connection, oauth):
         self.settings, self.store, self.connection, self.oauth = settings, store, connection, oauth
         self.quotes = Quotes(connection)
+        self.vault = Vault(settings, store)
         self._session_lock = asyncio.Lock()
         self._session_key = None
         self._accounts, self._authorized = {}, set()
+        self._granted_accounts = []
         self._catalog_time, self._permission = 0, None
         connection.listeners.add(self._execution_event)
 
@@ -31,7 +34,7 @@ class Service:
             self.store.record_event(str(operation_id), str(payload.get("ctidTraderAccountId", "")), safe,
                                     event["payloadType"] == 2132)
 
-    async def ready(self, account: int | None = None):
+    async def ready(self, account: int | None = None, *, refresh=False):
         async with self._session_lock:
             token = await self.oauth.access_token()
             await self.connection.ensure_connected()
@@ -40,11 +43,12 @@ class Service:
                 self._session_key = key
                 self._authorized.clear()
                 self._catalog_time = 0
-            if time.monotonic() - self._catalog_time > 60 or not self._catalog_time:
+            if refresh or time.monotonic() - self._catalog_time > 60 or not self._catalog_time:
                 result = await self.connection.request(2149, {"accessToken": token}, {2150}, reconnect=False)
                 self._permission = result.get("permissionScope", 0)
+                self._granted_accounts = result.get("ctidTraderAccount", [])
                 self._accounts = {
-                    int(x["ctidTraderAccountId"]): x for x in result.get("ctidTraderAccount", [])
+                    int(x["ctidTraderAccountId"]): x for x in self._granted_accounts
                     if bool(x.get("isLive", False)) == (self.settings.environment == "live")
                     and (not self.settings.account_ids or int(x["ctidTraderAccountId"]) in self.settings.account_ids)
                 }
@@ -60,6 +64,28 @@ class Service:
         await self.ready()
         return {"environment": self.settings.environment, "permission_scope": self._permission,
                 "accounts": public_payload(list(self._accounts.values()))}
+
+    async def accounts_catalog(self, *, refresh=False):
+        await self.ready(refresh=refresh)
+        mapped = {(v["environment"], v["account_id"]): v for v in self.vault.entries()}
+        accounts = []
+        for granted in self._granted_accounts:
+            account_id = int(granted["ctidTraderAccountId"])
+            environment = "live" if granted.get("isLive", False) else "demo"
+            allowed = not self.settings.account_ids or account_id in self.settings.account_ids
+            entry = mapped.get((environment, str(account_id)))
+            accounts.append({"account_id": str(account_id), "trader_login": str(granted["traderLogin"]) if "traderLogin" in granted else None,
+                             "environment": environment, "matches_connector_environment": environment == self.settings.environment,
+                             "allowed_by_configuration": allowed, "available_for_operations": allowed and environment == self.settings.environment,
+                             "secret_mapped": entry is not None, "secret_version": entry["version"] if entry else 0})
+        return {"connector_environment": self.settings.environment, "permission_scope": self._permission,
+                "accounts": accounts, "scope": "Accounts explicitly granted to this application through cTrader OAuth."}
+
+    async def require_granted_mapping(self, environment: str, account: int):
+        await self.ready()
+        if not any(int(x["ctidTraderAccountId"]) == account and
+                   ("live" if x.get("isLive", False) else "demo") == environment for x in self._granted_accounts):
+            raise APIError(403, "ACCOUNT_NOT_GRANTED", "Only an account granted through cTrader OAuth can receive a new secret mapping.")
 
     async def account_request(self, account: int, kind: int, fields: dict, expected: int, *, historical=False):
         await self.ready(account)
@@ -219,5 +245,6 @@ class Service:
                 "code": "OUTCOME_UNKNOWN", "message": "Do not resend with a new key. Reconcile positions and deals in cTrader."})
 
     async def close(self):
+        await self.vault.close()
         await self.connection.close()
         await self.oauth.close()
